@@ -1411,8 +1411,7 @@ class TestVoiceService(unittest.TestCase):
         self.assertEqual(
             utils.split_string_by_punctuations(text),
             [
-                "The U.S",
-                "economy grew",
+                "The U.S. economy grew",
                 "Visit example.com for the details",
                 "e.g. the prices",
             ],
@@ -1468,7 +1467,14 @@ class TestVoiceService(unittest.TestCase):
         )
 
         self.assertEqual(len(sub_items), len(script_lines))
-        self.assertIn("Smith arrives at 9 a.m", sub_items[-3])
+        self.assertEqual(
+            sub_items,
+            [
+                "1\n00:00:00,000 --> 00:00:01,750\nThe U.S. economy grew last year\n",
+                "2\n00:00:01,800 --> 00:00:03,550\nDr. Smith arrives at 9 a.m. sharp\n",
+                "3\n00:00:03,600 --> 00:00:05,050\nVisit example.com for the details\n",
+            ],
+        )
         self.assertIn("Visit example.com for the details", sub_items[-1])
 
     def test_script_split_keeps_dots_between_letters_and_digits(self):
@@ -2700,6 +2706,55 @@ class TestElevenLabsVoice(unittest.TestCase):
             # 语音字幕应该保持在原本位置，不受结尾静音后移
             self.assertAlmostEqual(result.cues[0].start.total_seconds(), 0.1, places=2)
             self.assertAlmostEqual(result.cues[0].end.total_seconds(), 1.2, places=2)
+
+    def test_marks_next_to_a_pause_tag_are_not_synthesized_alone(self):
+        """Edge TTS returns no audio for a chunk such as ".", which failed the narration.
+
+        It does speak a lone "&", so that chunk must stay.
+        """
+        silent = {".", "。", '"', '."', "---", "）。"}
+        cases = [
+            ("Thanks for watching [pause: 2s].", ["Thanks for watching"], 2.0),
+            ("谢谢大家的观看[停顿: 2秒]。", ["谢谢大家的观看"], 2.0),
+            ('He said: "Go home [pause: 1s]"', ['He said: "Go home'], 1.0),
+            (
+                "Welcome.\n[pause: 1s]\n---\n[pause: 1s]\nLet us begin.",
+                ["Welcome.", "Let us begin."],
+                2.0,
+            ),
+            ("好的（停一下 [pause: 1s]）。", ["好的（停一下"], 1.0),
+            ('He said "stop [pause: 1s]."', ['He said "stop'], 1.0),
+            ("First. [pause: 1s] 2 [pause: 1s] Go!", ["First.", "2", "Go!"], 2.0),
+            ("A [pause: 1s] & [pause: 1s] B.", ["A", "&", "B."], 2.0),
+            ("A [pause: 1s] % [pause: 1s] B.", ["A", "%", "B."], 2.0),
+        ]
+
+        for script, expected_speech, pause_seconds in cases:
+            requests = []
+
+            def fake_single_tts(text, voice_file, **kwargs):
+                requests.append(text)
+                if text in silent:
+                    return None
+                _write_test_wav(voice_file, 1.0)
+                return vs.ensure_legacy_submaker_fields(vs.SubMaker())
+
+            with (
+                self.subTest(script=script),
+                tempfile.TemporaryDirectory() as tmp_dir,
+                patch.object(vs, "_single_tts", side_effect=fake_single_tts),
+            ):
+                result = vs.tts(
+                    text=script,
+                    voice_name="en-US-AriaNeural-Female",
+                    voice_rate=1.0,
+                    voice_file=str(Path(tmp_dir) / "audio.mp3"),
+                )
+                self.assertEqual(requests, expected_speech)
+                self.assertIsNotNone(result)
+                self.assertAlmostEqual(
+                    result.duration, len(expected_speech) + pause_seconds, places=2
+                )
 
     def test_pause_script_with_only_pauses(self):
         """测试脚本只包含停顿标签时的纯静音生成与安全性。"""

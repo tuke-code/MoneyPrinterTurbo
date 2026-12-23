@@ -469,9 +469,26 @@ def render_video_provider_settings(provider, app_settings, *, tr):
     return True
 
 
+def _change_jalapeno_model():
+    """切换模型时仅替换官方地址，保留用户填写的代理地址。"""
+    model, default_base = jalapeno_video.video_defaults({
+        "jalapeno_video_model": st.session_state.jalapeno_video_model_input,
+    })
+    _set_runtime_config("app", "jalapeno_video_model", model)
+    base_key = "jalapeno_video_base_url_input"
+    base = st.session_state.get(base_key, "").strip().rstrip("/")
+    if not base or any(
+        base in (prefix, prefix + path)
+        for prefix, path in jalapeno_video.MODEL_URLS.values()
+    ):
+        st.session_state[base_key] = default_base
+        _set_runtime_config("app", "jalapeno_video_base_url", default_base)
+
+
 def _render_jalapeno_provider_settings(*, tr):
     """默认值直接填入；独立视频配置不依赖当前选择的大模型 Provider。"""
     snapshot = config.snapshot_config_with_pending(config.app)
+    configured_model, configured_base = jalapeno_video.video_defaults(snapshot)
     key = st.text_input(
         material_credential_label("Jalapeno Cloud Video API Key", tr=tr),
         value=str(snapshot.get("jalapeno_video_api_key", "") or ""),
@@ -493,27 +510,22 @@ def _render_jalapeno_provider_settings(*, tr):
         and str(snapshot.get("jalapeno_api_key", "") or "").strip()
     ):
         st.caption(tr("Jalapeno Cloud Video Key Reused"))
-    model = st.text_input(
+    models = list(jalapeno_video.MODEL_URLS)
+    if configured_model not in models:
+        models.append(configured_model)
+    model = st.selectbox(
         tr("Model Name"),
-        value=str(
-            snapshot.get("jalapeno_video_model", "") or jalapeno_video.DEFAULT_MODEL
-        ),
+        options=models,
+        index=models.index(configured_model),
+        accept_new_options=True,
         key="jalapeno_video_model_input",
-        on_change=save_setting_from_widget,
-        args=(
-            "app",
-            "jalapeno_video_model",
-            "jalapeno_video_model_input",
-            lambda value: value.strip(),
-        ),
-    ).strip()
+        on_change=_change_jalapeno_model,
+    )
+    model = (model or configured_model).strip()
     _set_runtime_config("app", "jalapeno_video_model", model)
     base = st.text_input(
         tr("Base Url"),
-        value=str(
-            snapshot.get("jalapeno_video_base_url", "")
-            or jalapeno_video.DEFAULT_TASKS_URL
-        ),
+        value=configured_base,
         help=tr("Jalapeno Cloud Video Base URL Help"),
         key="jalapeno_video_base_url_input",
         on_change=save_setting_from_widget,
@@ -562,6 +574,17 @@ def _render_yir_provider_settings(settings, *, tr):
     widget_key = f"{config_key}_input"
     key = st.text_input(
         material_credential_label("Yir API Key", tr=tr), value=str(settings.get(config_key) or ""),
+        type="password", key=widget_key, on_change=save_setting_from_widget,
+        args=("app", config_key, widget_key, str.strip),
+    )
+    _set_runtime_config("app", config_key, key.strip())
+
+
+def _render_pixelrouter_provider_settings(settings, *, tr):
+    config_key = "pixelrouter_api_key"
+    widget_key = f"{config_key}_input"
+    key = st.text_input(
+        material_credential_label("Pixel Router API Key", tr=tr), value=str(settings.get(config_key) or ""),
         type="password", key=widget_key, on_change=save_setting_from_widget,
         args=("app", config_key, widget_key, str.strip),
     )
@@ -697,6 +720,8 @@ def render_material_provider_settings(provider, *, tr):
         _render_hiapi_provider_settings(app_settings, tr=tr)
     elif provider == "yir":
         _render_yir_provider_settings(app_settings, tr=tr)
+    elif provider == "pixelrouter":
+        _render_pixelrouter_provider_settings(app_settings, tr=tr)
     elif provider == "imagineart":
         _render_imagineart_provider_settings(app_settings, tr=tr)
     elif provider == "wavespeed":
